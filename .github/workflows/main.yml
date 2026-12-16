@@ -45,6 +45,7 @@ jobs:
         EXCLUDED: ${{ secrets.EXCLUDED }}
         EXCLUDED_LANGS: ${{ secrets.EXCLUDED_LANGS }}
         EXCLUDE_FORKED_REPOS: true
+        PYTHONUNBUFFERED: "1"
 
     # Publish the two generated images to a dedicated `release` branch
     - name: Commit to the repo

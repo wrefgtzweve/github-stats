@@ -33,6 +33,6 @@ Includes private repos and repos you've contributed to, with GitHub light/dark t
 
 ## Disclaimer
 
-With a token that can read private repos, `aiohttp` exceptions in the Actions log may leak private repo names in URLs. View counts and lines-changed stats may be inaccurate due to GitHub API limits.
+With a token that can read private repos, GitHub Actions logs show progress as counts only and avoid printing repository names, URLs, or raw API errors. View counts and lines-changed stats may be inaccurate due to GitHub API limits.
 
 Star if useful.

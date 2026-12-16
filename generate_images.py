@@ -22,6 +22,11 @@ def generate_output_folder() -> None:
         os.mkdir("generated")
 
 
+def log(message: str) -> None:
+    """Print a flushed progress line that contains no private repository data."""
+    print(message, flush=True)
+
+
 ################################################################################
 # Individual Image Generation Functions
 ################################################################################
@@ -32,6 +37,7 @@ async def generate_overview(s: Stats) -> None:
     Generate an SVG badge with summary statistics
     :param s: Represents user's GitHub statistics
     """
+    log("Generating overview badge...")
     with open("templates/overview.svg", "r") as f:
         output = f.read()
 
@@ -48,6 +54,7 @@ async def generate_overview(s: Stats) -> None:
     generate_output_folder()
     with open("generated/overview.svg", "w") as f:
         f.write(output)
+    log("Wrote generated/overview.svg")
 
 
 async def generate_languages(s: Stats) -> None:
@@ -55,6 +62,7 @@ async def generate_languages(s: Stats) -> None:
     Generate an SVG badge with summary languages used
     :param s: Represents user's GitHub statistics
     """
+    log("Generating languages badge...")
     with open("templates/languages.svg", "r") as f:
         output = f.read()
 
@@ -89,6 +97,7 @@ fill-rule="evenodd" d="M8 4a4 4 0 100 8 4 4 0 000-8z"></path></svg>
     generate_output_folder()
     with open("generated/languages.svg", "w") as f:
         f.write(output)
+    log("Wrote generated/languages.svg")
 
 
 ################################################################################
@@ -131,6 +140,7 @@ async def main() -> None:
             ignore_forked_repos=ignore_forked_repos,
         )
         await asyncio.gather(generate_languages(s), generate_overview(s))
+    log("All images generated.")
 
 
 if __name__ == "__main__":

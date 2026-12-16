@@ -10,6 +10,14 @@ from typing import Dict, List, Optional, Set, Tuple, Any, cast
 import aiohttp
 
 
+def _log(message: str) -> None:
+    """
+    Print a progress line that flushes immediately and never includes
+    repository names, owners, usernames, URLs, or raw API errors.
+    """
+    print(message, flush=True)
+
+
 ###############################################################################
 # Cache Helper
 ###############################################################################
@@ -138,12 +146,14 @@ class Queries(object):
             result = await r_async.json()
             if result is not None:
                 if "errors" in result:
-                    print(f"GraphQL errors: {result['errors']}")
+                    _log(
+                        f"GraphQL query returned {len(result['errors'])} error(s)"
+                    )
                 return result
         except RuntimeError:
             raise
         except Exception as e:
-            print(f"GraphQL query failed for user {self.username}: {e}")
+            _log(f"GraphQL query failed ({type(e).__name__})")
         return dict()
 
     async def query_rest(self, path: str, params: Optional[Dict] = None) -> Dict:
@@ -185,7 +195,7 @@ class Queries(object):
             except RuntimeError:
                 raise
             except Exception as e:
-                print(f"REST query failed for path '{path}': {e}")
+                _log(f"REST query failed ({type(e).__name__})")
                 # Return empty dict to allow graceful degradation
                 return dict()
         return dict()
@@ -362,6 +372,8 @@ class Stats(object):
         self._include_lines_changed = include_lines_changed
         self.queries = Queries(username, access_token, session)
         self.cache = SimpleCache(ttl=cache_ttl) if enable_cache else None
+        self._stats_lock = asyncio.Lock()
+        self._stats_loaded = False
 
         self._name: Optional[str] = None
         self._stargazers: Optional[int] = None
@@ -397,81 +409,94 @@ Languages:
         """
         Get lots of summary statistics using one big query. Sets many attributes
         """
-        self._stargazers = 0
-        self._forks = 0
-        self._languages = dict()
-        self._repos = set()
+        async with self._stats_lock:
+            if self._stats_loaded:
+                return
+            self._stargazers = 0
+            self._forks = 0
+            self._languages = dict()
+            self._repos = set()
 
-        exclude_langs_lower = {x.lower() for x in self._exclude_langs}
+            exclude_langs_lower = {x.lower() for x in self._exclude_langs}
 
-        next_owned = None
-        next_contrib = None
-        while True:
-            raw_results = await self.queries.query(
-                Queries.repos_overview(
-                    owned_cursor=next_owned, contrib_cursor=next_contrib
+            _log("Fetching repository overview from GitHub...")
+            next_owned = None
+            next_contrib = None
+            page = 0
+            while True:
+                page += 1
+                raw_results = await self.queries.query(
+                    Queries.repos_overview(
+                        owned_cursor=next_owned, contrib_cursor=next_contrib
+                    )
                 )
-            )
-            raw_results = raw_results if raw_results is not None else {}
+                raw_results = raw_results if raw_results is not None else {}
 
-            viewer = raw_results.get("data", {}).get("viewer", {}) or {}
-            self._name = viewer.get("name") or viewer.get("login") or self.username
+                viewer = raw_results.get("data", {}).get("viewer", {}) or {}
+                self._name = viewer.get("name") or viewer.get("login") or self.username
 
-            contrib_repos = (
-                raw_results.get("data", {})
-                .get("viewer", {})
-                .get("repositoriesContributedTo", {})
-            )
-            owned_repos = (
-                raw_results.get("data", {}).get("viewer", {}).get("repositories", {})
-            )
+                contrib_repos = (
+                    raw_results.get("data", {})
+                    .get("viewer", {})
+                    .get("repositoriesContributedTo", {})
+                )
+                owned_repos = (
+                    raw_results.get("data", {}).get("viewer", {}).get("repositories", {})
+                )
 
-            repos = owned_repos.get("nodes", [])
-            if not self._ignore_forked_repos:
-                repos += contrib_repos.get("nodes", [])
+                repos = owned_repos.get("nodes", [])
+                if not self._ignore_forked_repos:
+                    repos += contrib_repos.get("nodes", [])
 
-            for repo in repos:
-                if repo is None:
-                    continue
-                name = repo.get("nameWithOwner")
-                if name in self._repos or name in self._exclude_repos:
-                    continue
-                self._repos.add(name)
-                self._stargazers += repo.get("stargazers").get("totalCount", 0)
-                self._forks += repo.get("forkCount", 0)
-
-                for lang in repo.get("languages", {}).get("edges", []):
-                    name = lang.get("node", {}).get("name", "Other")
-                    languages = await self.languages
-                    if name.lower() in exclude_langs_lower:
+                for repo in repos:
+                    if repo is None:
                         continue
-                    if name in languages:
-                        languages[name]["size"] += lang.get("size", 0)
-                        languages[name]["occurrences"] += 1
-                    else:
-                        languages[name] = {
-                            "size": lang.get("size", 0),
-                            "occurrences": 1,
-                            "color": lang.get("node", {}).get("color"),
-                        }
+                    name = repo.get("nameWithOwner")
+                    if name in self._repos or name in self._exclude_repos:
+                        continue
+                    self._repos.add(name)
+                    self._stargazers += repo.get("stargazers").get("totalCount", 0)
+                    self._forks += repo.get("forkCount", 0)
 
-            if owned_repos.get("pageInfo", {}).get(
-                "hasNextPage", False
-            ) or contrib_repos.get("pageInfo", {}).get("hasNextPage", False):
-                next_owned = owned_repos.get("pageInfo", {}).get(
-                    "endCursor", next_owned
-                )
-                next_contrib = contrib_repos.get("pageInfo", {}).get(
-                    "endCursor", next_contrib
-                )
-            else:
-                break
+                    for lang in repo.get("languages", {}).get("edges", []):
+                        name = lang.get("node", {}).get("name", "Other")
+                        languages = await self.languages
+                        if name.lower() in exclude_langs_lower:
+                            continue
+                        if name in languages:
+                            languages[name]["size"] += lang.get("size", 0)
+                            languages[name]["occurrences"] += 1
+                        else:
+                            languages[name] = {
+                                "size": lang.get("size", 0),
+                                "occurrences": 1,
+                                "color": lang.get("node", {}).get("color"),
+                            }
 
-        # TODO: Improve languages to scale by number of contributions to
-        #       specific filetypes
-        langs_total = sum([v.get("size", 0) for v in self._languages.values()])
-        for k, v in self._languages.items():
-            v["prop"] = 100 * (v.get("size", 0) / langs_total)
+                _log(
+                    f"  repository overview page {page}: "
+                    f"{len(self._repos)} repositories processed"
+                )
+
+                if owned_repos.get("pageInfo", {}).get(
+                    "hasNextPage", False
+                ) or contrib_repos.get("pageInfo", {}).get("hasNextPage", False):
+                    next_owned = owned_repos.get("pageInfo", {}).get(
+                        "endCursor", next_owned
+                    )
+                    next_contrib = contrib_repos.get("pageInfo", {}).get(
+                        "endCursor", next_contrib
+                    )
+                else:
+                    break
+
+            # TODO: Improve languages to scale by number of contributions to
+            #       specific filetypes
+            langs_total = sum([v.get("size", 0) for v in self._languages.values()])
+            for k, v in self._languages.items():
+                v["prop"] = 100 * (v.get("size", 0) / langs_total)
+            self._stats_loaded = True
+            _log(f"Repository overview complete: {len(self._repos)} repositories")
 
     @property
     async def name(self) -> str:
@@ -556,6 +581,7 @@ Languages:
                 return self._total_contributions
 
         self._total_contributions = 0
+        _log("Fetching total contributions...")
         years = (
             (await self.queries.query(Queries.contrib_years()))
             .get("data", {})
@@ -573,6 +599,7 @@ Languages:
             self._total_contributions += year.get("contributionCalendar", {}).get(
                 "totalContributions", 0
             )
+        _log(f"Total contributions complete: {self._total_contributions:,}")
         
         # Store in cache
         if self.cache:
@@ -602,6 +629,10 @@ Languages:
                 return self._lines_changed
         
         repos = await self.repos
+        total_repos = len(repos)
+        _log(
+            f"Fetching lines changed: warming stats for {total_repos} repositories..."
+        )
 
         # Pre-warm: trigger GitHub to compute stats for all repos in parallel,
         # then wait for computation to finish before fetching results.
@@ -609,7 +640,11 @@ Languages:
             *[self.queries.trigger_stats(f"/repos/{repo}/stats/contributors") for repo in repos],
             return_exceptions=True,
         )
+        _log("Waiting 30 seconds for GitHub to compute repository stats...")
         await asyncio.sleep(30)
+
+        done = 0
+        step = max(1, total_repos // 10)
 
         async def fetch_repo_stats(repo: str) -> Tuple[int, int]:
             """
@@ -617,25 +652,32 @@ Languages:
             :param repo: Repository name in format 'owner/name'
             :return: Tuple of (additions, deletions) for the user
             """
+            nonlocal done
             additions = 0
             deletions = 0
-            r = await self.queries.query_rest(f"/repos/{repo}/stats/contributors")
-            for author_obj in r:
-                # Handle malformed response from the API by skipping this repo
-                if not isinstance(author_obj, dict) or not isinstance(
-                    author_obj.get("author", {}), dict
-                ):
-                    continue
-                author = author_obj.get("author", {}).get("login", "")
-                if author != self.username:
-                    continue
+            try:
+                r = await self.queries.query_rest(f"/repos/{repo}/stats/contributors")
+                for author_obj in r:
+                    # Handle malformed response from the API by skipping this repo
+                    if not isinstance(author_obj, dict) or not isinstance(
+                        author_obj.get("author", {}), dict
+                    ):
+                        continue
+                    author = author_obj.get("author", {}).get("login", "")
+                    if author != self.username:
+                        continue
 
-                for week in author_obj.get("weeks", []):
-                    additions += week.get("a", 0)
-                    deletions += week.get("d", 0)
-            return (additions, deletions)
-        
+                    for week in author_obj.get("weeks", []):
+                        additions += week.get("a", 0)
+                        deletions += week.get("d", 0)
+                return (additions, deletions)
+            finally:
+                done += 1
+                if done == total_repos or done % step == 0:
+                    _log(f"  lines changed: {done}/{total_repos} repositories done")
+
         # Fetch stats for all repos in parallel with exception handling
+        _log(f"Fetching lines-changed stats for {total_repos} repositories...")
         results = await asyncio.gather(*[fetch_repo_stats(repo) for repo in repos], return_exceptions=True)
         
         # Sum up all results, skipping exceptions
@@ -643,12 +685,15 @@ Languages:
         deletions = 0
         for r in results:
             if isinstance(r, Exception):
-                print(f"Error fetching repo stats: {r}")
+                _log(f"Error fetching repository stats ({type(r).__name__})")
                 continue
             additions += r[0]
             deletions += r[1]
 
         self._lines_changed = (additions, deletions)
+        _log(
+            f"Lines changed complete: +{additions:,} / -{deletions:,}"
+        )
         
         # Store in cache
         if self.cache:
@@ -679,19 +724,29 @@ Languages:
                 return self._views
 
         repos = await self.repos
-        
+        total_repos = len(repos)
+        done = 0
+        step = max(1, total_repos // 10)
+        _log(f"Fetching views: requesting traffic stats for {total_repos} repositories...")
+
         async def fetch_repo_views(repo: str) -> int:
             """
             Fetch traffic views for a single repo.
             :param repo: Repository name in format 'owner/name'
             :return: Total view count for the last 14 days
             """
+            nonlocal done
             count = 0
-            r = await self.queries.query_rest(f"/repos/{repo}/traffic/views")
-            for view in r.get("views", []):
-                count += view.get("count", 0)
-            return count
-        
+            try:
+                r = await self.queries.query_rest(f"/repos/{repo}/traffic/views")
+                for view in r.get("views", []):
+                    count += view.get("count", 0)
+                return count
+            finally:
+                done += 1
+                if done == total_repos or done % step == 0:
+                    _log(f"  views: {done}/{total_repos} repositories done")
+
         # Fetch views for all repos in parallel with exception handling
         results = await asyncio.gather(*[fetch_repo_views(repo) for repo in repos], return_exceptions=True)
         
@@ -699,11 +754,12 @@ Languages:
         total = 0
         for r in results:
             if isinstance(r, Exception):
-                print(f"Error fetching repo views: {r}")
+                _log(f"Error fetching repository views ({type(r).__name__})")
                 continue
             total += r
 
         self._views = total
+        _log(f"Views complete: {self._views:,}")
         
         # Store in cache
         if self.cache:
