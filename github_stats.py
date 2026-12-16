@@ -415,7 +415,10 @@ Languages:
             raw_results = raw_results if raw_results is not None else {}
 
             viewer = raw_results.get("data", {}).get("viewer", {}) or {}
-            self._name = viewer.get("name") or viewer.get("login") or self.username
+            # Prefer the GitHub display `name` (e.g. "Redox") over the
+            # login/username, and keep only the first token.
+            chosen = viewer.get("name") or viewer.get("login") or self.username
+            self._name = chosen.split()[0] if chosen and chosen.strip() else self.username
 
             contrib_repos = (
                 raw_results.get("data", {})
