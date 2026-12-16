@@ -137,3 +137,6 @@ dmypy.json
 
 # GitHub stats cache directory
 .github_stats_cache/
+
+# Generated stat images (published to release branch)
+generated/
