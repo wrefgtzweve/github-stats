@@ -200,23 +200,6 @@ class Queries(object):
                 return dict()
         return dict()
 
-    async def trigger_stats(self, path: str) -> None:
-        """
-        Fire a single request to trigger async stat computation on GitHub's side.
-        Does not retry; intended as a pre-warm call.
-        """
-        if path.startswith("/"):
-            path = path[1:]
-        headers = {"Authorization": f"token {self.access_token}"}
-        try:
-            async with self.semaphore:
-                await self.session.get(
-                    f"https://api.github.com/{path}",
-                    headers=headers,
-                )
-        except Exception:
-            pass
-
     @staticmethod
     def repos_overview(
         contrib_cursor: Optional[str] = None, owned_cursor: Optional[str] = None
@@ -630,19 +613,6 @@ Languages:
         
         repos = await self.repos
         total_repos = len(repos)
-        _log(
-            f"Fetching lines changed: warming stats for {total_repos} repositories..."
-        )
-
-        # Pre-warm: trigger GitHub to compute stats for all repos in parallel,
-        # then wait for computation to finish before fetching results.
-        await asyncio.gather(
-            *[self.queries.trigger_stats(f"/repos/{repo}/stats/contributors") for repo in repos],
-            return_exceptions=True,
-        )
-        _log("Waiting 30 seconds for GitHub to compute repository stats...")
-        await asyncio.sleep(30)
-
         done = 0
         step = max(1, total_repos // 10)
 
@@ -676,7 +646,8 @@ Languages:
                 if done == total_repos or done % step == 0:
                     _log(f"  lines changed: {done}/{total_repos} repositories done")
 
-        # Fetch stats for all repos in parallel with exception handling
+        # Fetch stats for all repos in parallel. Repos whose stats GitHub has
+        # not computed yet return 202 and are retried by query_rest.
         _log(f"Fetching lines-changed stats for {total_repos} repositories...")
         results = await asyncio.gather(*[fetch_repo_stats(repo) for repo in repos], return_exceptions=True)
         
