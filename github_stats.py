@@ -11,10 +11,6 @@ import aiohttp
 
 
 def _log(message: str) -> None:
-    """
-    Print a progress line that flushes immediately and never includes
-    repository names, owners, usernames, URLs, or raw API errors.
-    """
     print(message, flush=True)
 
 
@@ -44,7 +40,6 @@ class SimpleCache:
     
     def _get_cache_path(self, key: str) -> str:
         """Get the file path for a cache key"""
-        # Use SHA-256 hash to create a safe filename
         key_hash = hashlib.sha256(key.encode()).hexdigest()
         return os.path.join(self.cache_dir, f"{key_hash}.json")
     
@@ -62,14 +57,12 @@ class SimpleCache:
             with open(cache_path, 'r') as f:
                 data = json.load(f)
             
-            # Check if cache is expired
             if time.time() - data.get('timestamp', 0) > self.ttl:
                 os.remove(cache_path)
                 return None
             
             return data.get('value')
         except (json.JSONDecodeError, IOError, KeyError):
-            # If cache file is corrupted, remove it
             if os.path.exists(cache_path):
                 os.remove(cache_path)
             return None
@@ -88,7 +81,6 @@ class SimpleCache:
                     'value': value
                 }, f)
         except (IOError, TypeError):
-            # If caching fails, just continue without caching
             pass
 
 
@@ -196,7 +188,6 @@ class Queries(object):
                 raise
             except Exception as e:
                 _log(f"REST query failed ({type(e).__name__})")
-                # Return empty dict to allow graceful degradation
                 return dict()
         return dict()
 
@@ -555,7 +546,6 @@ Languages:
         if self._total_contributions is not None:
             return self._total_contributions
 
-        # Check cache first
         cache_key = f"total_contributions_{self.username}"
         if self.cache:
             cached = self.cache.get(cache_key)
@@ -583,8 +573,7 @@ Languages:
                 "totalContributions", 0
             )
         _log(f"Total contributions complete: {self._total_contributions:,}")
-        
-        # Store in cache
+
         if self.cache:
             self.cache.set(cache_key, self._total_contributions)
         
@@ -598,12 +587,10 @@ Languages:
         if self._lines_changed is not None:
             return self._lines_changed
         
-        # Return zeros if this stat is disabled
         if not self._include_lines_changed:
             self._lines_changed = (0, 0)
             return self._lines_changed
-        
-        # Check cache first
+
         cache_key = f"lines_changed_{self.username}"
         if self.cache:
             cached = self.cache.get(cache_key)
@@ -628,7 +615,6 @@ Languages:
             try:
                 r = await self.queries.query_rest(f"/repos/{repo}/stats/contributors")
                 for author_obj in r:
-                    # Handle malformed response from the API by skipping this repo
                     if not isinstance(author_obj, dict) or not isinstance(
                         author_obj.get("author", {}), dict
                     ):
@@ -646,12 +632,9 @@ Languages:
                 if done == total_repos or done % step == 0:
                     _log(f"  lines changed: {done}/{total_repos} repositories done")
 
-        # Fetch stats for all repos in parallel. Repos whose stats GitHub has
-        # not computed yet return 202 and are retried by query_rest.
         _log(f"Fetching lines-changed stats for {total_repos} repositories...")
         results = await asyncio.gather(*[fetch_repo_stats(repo) for repo in repos], return_exceptions=True)
-        
-        # Sum up all results, skipping exceptions
+
         additions = 0
         deletions = 0
         for r in results:
@@ -665,8 +648,7 @@ Languages:
         _log(
             f"Lines changed complete: +{additions:,} / -{deletions:,}"
         )
-        
-        # Store in cache
+
         if self.cache:
             self.cache.set(cache_key, list(self._lines_changed))
         
@@ -681,12 +663,10 @@ Languages:
         if self._views is not None:
             return self._views
 
-        # Return zero if this stat is disabled
         if not self._include_views:
             self._views = 0
             return self._views
-        
-        # Check cache first
+
         cache_key = f"views_{self.username}"
         if self.cache:
             cached = self.cache.get(cache_key)
@@ -718,10 +698,8 @@ Languages:
                 if done == total_repos or done % step == 0:
                     _log(f"  views: {done}/{total_repos} repositories done")
 
-        # Fetch views for all repos in parallel with exception handling
         results = await asyncio.gather(*[fetch_repo_views(repo) for repo in repos], return_exceptions=True)
-        
-        # Sum up all results, skipping exceptions
+
         total = 0
         for r in results:
             if isinstance(r, Exception):
@@ -731,8 +709,7 @@ Languages:
 
         self._views = total
         _log(f"Views complete: {self._views:,}")
-        
-        # Store in cache
+
         if self.cache:
             self.cache.set(cache_key, self._views)
         
