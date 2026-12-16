@@ -17,6 +17,8 @@ jobs:
     steps:
     # Check out repository under $GITHUB_WORKSPACE, so the job can access it
     - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
 
     # Run using Python 3.12
     - name: Set up Python 3.12
@@ -44,12 +46,25 @@ jobs:
         EXCLUDED_LANGS: ${{ secrets.EXCLUDED_LANGS }}
         EXCLUDE_FORKED_REPOS: true
 
-    # Commit all changed files to the repository
+    # Publish the two generated images to a dedicated `release` branch
     - name: Commit to the repo
       run: |
-        git config --global user.name "jstrieb/github-stats"
-        git config --global user.email "github-stats[bot]@jstrieb.github.io"
-        git add .
+        git config --global user.name "github-actions[bot]"
+        git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        # Stash the generated images outside the repo: the orphan
+        # branch purge below removes every tracked file, including
+        # generated/ itself, from the working tree
+        mkdir -p "$RUNNER_TEMP/generated"
+        cp generated/overview.svg "$RUNNER_TEMP/generated/overview.svg"
+        cp generated/languages.svg "$RUNNER_TEMP/generated/languages.svg"
+        # Recreate the `release` branch as an orphan containing ONLY
+        # the two SVGs at the repo root
+        git checkout --orphan release
+        git rm -rf .
+        git clean -fdx
+        cp "$RUNNER_TEMP/generated/overview.svg" overview.svg
+        cp "$RUNNER_TEMP/generated/languages.svg" languages.svg
+        git add overview.svg languages.svg
         # Force the build to succeed, even if no files were changed
         git commit -m 'Update generated files' || true
-        git push
+        git push origin release --force
